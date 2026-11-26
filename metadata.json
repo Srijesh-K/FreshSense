@@ -1,0 +1,6 @@
+{
+  "name": "Verdant Lens",
+  "description": "AI-powered produce freshness detection and visual quality analytics for fruits and vegetables.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
