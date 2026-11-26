@@ -5,6 +5,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
+if (process.platform === 'win32' && !process.env.NODE_TLS_REJECT_UNAUTHORIZED) {
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+}
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -154,6 +158,34 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
 
+  // Enable CORS for cross-origin local requests (e.g. from Vite dev port)
+  app.use((req: Request, res: Response, next) => {
+    res.header('Access-Control-Allow-Origin', '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(200);
+      return;
+    }
+    next();
+  });
+
+  // Serve static assets from public/ (favicons, etc.)
+  const publicDir = path.resolve(__dirname, 'public');
+  if (fs.existsSync(publicDir)) {
+    app.use(express.static(publicDir));
+  }
+
+  // Favicon handler to avoid 404
+  app.get('/favicon.ico', (_req: Request, res: Response) => {
+    const icoPath = path.resolve(__dirname, 'public', 'favicon.ico');
+    if (fs.existsSync(icoPath)) {
+      res.sendFile(icoPath);
+    } else {
+      res.status(204).end();
+    }
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
@@ -198,105 +230,121 @@ async function startServer() {
         'Always include a clear visualEstimateNotice stating this is a visual estimate only, not a food-safety guarantee.',
       ].join(' ');
 
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType,
-                  data: cleanBase64,
-                },
+      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-4-argon'];
+      let rawText: string | undefined;
+      let lastModelError: unknown;
+
+      for (const model of candidateModels) {
+        try {
+          const response = await withRetry(() =>
+            ai.models.generateContent({
+              model,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: cleanBase64,
+                    },
+                  },
+                  {
+                    text: 'Inspect this image and return the produce identification, freshness classification, confidence, class probabilities, visual indicators, shelf-life estimate, and actionable recommendation.',
+                  },
+                ],
               },
-              {
-                text: 'Inspect this image and return the produce identification, freshness classification, confidence, class probabilities, visual indicators, shelf-life estimate, and actionable recommendation.',
-              },
-            ],
-          },
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                isProduce: {
-                  type: Type.BOOLEAN,
-                  description: 'True if the image clearly depicts one or more fruits or vegetables.',
-                },
-                foodName: {
-                  type: Type.STRING,
-                  description: 'Specific detected fruit or vegetable name (e.g., Crimson Strawberries, Cavendish Banana, Hass Avocado).',
-                },
-                produceType: {
-                  type: Type.STRING,
-                  description: 'Must be one of: fruit, vegetable, other',
-                },
-                category: {
-                  type: Type.STRING,
-                  description: 'Freshness category: Fresh, Moderately Fresh, or Spoiled',
-                },
-                confidence: {
-                  type: Type.NUMBER,
-                  description: 'Prediction confidence percentage from 0 to 100.',
-                },
-                freshnessScore: {
-                  type: Type.NUMBER,
-                  description: 'Visual freshness score from 0 (completely spoiled) to 100 (peak fresh).',
-                },
-                estimatedShelfLife: {
-                  type: Type.STRING,
-                  description: 'Estimated visual remaining shelf life window, e.g., "4–6 days refrigerated" or "0 days (discard)".',
-                },
-                visualIndicators: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: '3 to 4 concrete visual observations seen in the photo.',
-                },
-                recommendation: {
-                  type: Type.STRING,
-                  description: 'Clear actionable consumption or disposal guidance.',
-                },
-                storageTip: {
-                  type: Type.STRING,
-                  description: 'Practical storage guidance (temperature, airflow, separation).',
-                },
-                classProbabilities: {
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: 'application/json',
+                responseSchema: {
                   type: Type.OBJECT,
                   properties: {
-                    fresh: { type: Type.NUMBER },
-                    moderatelyFresh: { type: Type.NUMBER },
-                    spoiled: { type: Type.NUMBER },
+                    isProduce: {
+                      type: Type.BOOLEAN,
+                      description: 'True if the image clearly depicts one or more fruits or vegetables.',
+                    },
+                    foodName: {
+                      type: Type.STRING,
+                      description: 'Specific detected fruit or vegetable name (e.g., Crimson Strawberries, Cavendish Banana, Hass Avocado).',
+                    },
+                    produceType: {
+                      type: Type.STRING,
+                      description: 'Must be one of: fruit, vegetable, other',
+                    },
+                    category: {
+                      type: Type.STRING,
+                      description: 'Freshness category: Fresh, Moderately Fresh, or Spoiled',
+                    },
+                    confidence: {
+                      type: Type.NUMBER,
+                      description: 'Prediction confidence percentage from 0 to 100.',
+                    },
+                    freshnessScore: {
+                      type: Type.NUMBER,
+                      description: 'Visual freshness score from 0 (completely spoiled) to 100 (peak fresh).',
+                    },
+                    estimatedShelfLife: {
+                      type: Type.STRING,
+                      description: 'Estimated visual remaining shelf life window, e.g., "4–6 days refrigerated" or "0 days (discard)".',
+                    },
+                    visualIndicators: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: '3 to 4 concrete visual observations seen in the photo.',
+                    },
+                    recommendation: {
+                      type: Type.STRING,
+                      description: 'Clear actionable consumption or disposal guidance.',
+                    },
+                    storageTip: {
+                      type: Type.STRING,
+                      description: 'Practical storage guidance (temperature, airflow, separation).',
+                    },
+                    classProbabilities: {
+                      type: Type.OBJECT,
+                      properties: {
+                        fresh: { type: Type.NUMBER },
+                        moderatelyFresh: { type: Type.NUMBER },
+                        spoiled: { type: Type.NUMBER },
+                      },
+                      required: ['fresh', 'moderatelyFresh', 'spoiled'],
+                    },
+                    visualEstimateNotice: {
+                      type: Type.STRING,
+                      description: 'Concise reminder that visual inspection is an estimate, not a food-safety guarantee.',
+                    },
                   },
-                  required: ['fresh', 'moderatelyFresh', 'spoiled'],
-                },
-                visualEstimateNotice: {
-                  type: Type.STRING,
-                  description: 'Concise reminder that visual inspection is an estimate, not a food-safety guarantee.',
+                  required: [
+                    'isProduce',
+                    'foodName',
+                    'produceType',
+                    'category',
+                    'confidence',
+                    'freshnessScore',
+                    'estimatedShelfLife',
+                    'visualIndicators',
+                    'recommendation',
+                    'storageTip',
+                    'classProbabilities',
+                    'visualEstimateNotice',
+                  ],
                 },
               },
-              required: [
-                'isProduce',
-                'foodName',
-                'produceType',
-                'category',
-                'confidence',
-                'freshnessScore',
-                'estimatedShelfLife',
-                'visualIndicators',
-                'recommendation',
-                'storageTip',
-                'classProbabilities',
-                'visualEstimateNotice',
-              ],
-            },
-          },
-        }),
-      );
+            }),
+          );
 
-      const rawText = response.text?.trim();
+          rawText = response.text?.trim();
+          if (rawText) {
+            break;
+          }
+        } catch (err) {
+          lastModelError = err;
+          console.warn(`Model ${model} failed, trying next candidate...`, (err as Error)?.message || err);
+        }
+      }
+
       if (!rawText) {
+        if (lastModelError) throw lastModelError;
         res.status(502).json({ error: 'Model returned an empty inspection response.' });
         return;
       }
