@@ -230,7 +230,13 @@ async function startServer() {
         'Always include a clear visualEstimateNotice stating this is a visual estimate only, not a food-safety guarantee.',
       ].join(' ');
 
-      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-4-argon'];
+      const candidateModels = [
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-flash',
+        'gemini-4-hydrogen',
+        'gemini-3.5-flash',
+        'gemini-4-argon',
+      ];
       let rawText: string | undefined;
       let lastModelError: unknown;
 
